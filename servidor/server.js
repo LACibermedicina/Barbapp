@@ -65,16 +65,19 @@ function escreve(u, c, id, op, data) {
   const velho = ler(c, id); if (op === 'update' && !velho) throw erro(400, 'invalid_argument'); let n = op === 'update' ? junta(velho, data) : junta({}, data);
   if (c === 'slots') n = slot(u, id, n);
   if (c === 'votos') { const m = {}; for (const [k, v] of Object.entries(n.m || {})) { const e = ID.test(k) && ler('materiais', k); if (e && Number.isInteger(v) && v >= 0 && v < (e.op || []).length) m[k] = v; } n = { m }; }
-  const s = JSON.stringify(n); if (s.length > 262144) throw erro(413, 'invalid_argument', 'Registro grande demais'); Q.por.run(c, id, s, Date.now()); avisa(c, id);
+  const s = JSON.stringify(n); if (s.length > 262144) throw erro(413, 'invalid_argument', 'Registro grande demais'); Q.por.run(c, id, s, Date.now()); avisa(c, id); if (c === 'slots' && !ativo(n)) PAG.cancelou(id);
 }
 
 // ---------- tempo real ----------
 const ouvintes = new Set();
-function avisa(c, id) { for (const o of ouvintes) if (podeLer(o.u, c, id)) o.res.write(`data: ${c}\n\n`); }
+function avisa(c, id) { for (const o of ouvintes) if (c === 'pagos' ? o.u && (o.u.admin || PAG.dono(id) === o.u.id) : podeLer(o.u, c, id)) o.res.write(`data: ${c}\n\n`); }
 setInterval(() => ouvintes.forEach(o => o.res.write(': vivo\n\n')), 25000).unref();
 const derruba = uid => { for (const o of [...ouvintes]) if (o.u?.id === uid) { ouvintes.delete(o); o.res.end(); } };
 
+const PAG = require('./pagamentos.js')({ db, ler, avisa, erro });
+
 // ---------- API ----------
+const bruto = (req, max) => new Promise((ok, no) => { let n = 0; const p = []; req.on('data', d => { n += d.length; if (n > max) { no(erro(413, 'invalid_argument')); req.destroy(); } else p.push(d); }); req.on('end', () => ok(Buffer.concat(p))); req.on('error', no); });
 const corpo = (req, max) => new Promise((ok, no) => { let n = 0; const p = []; req.on('data', d => { n += d.length; if (n > max) { no(erro(413, 'invalid_argument', 'Envio grande demais')); req.destroy(); } else p.push(d); }); req.on('end', () => { try { const j = JSON.parse(Buffer.concat(p).toString() || '{}'); obj(j) ? ok(j) : no(erro(400, 'invalid_argument')); } catch { no(erro(400, 'invalid_argument')); } }); req.on('error', no); });
 const admins = () => q("SELECT count(*) n FROM usuarios WHERE nivel='admin'").get().n;
 async function ia(b) {
@@ -83,11 +86,14 @@ async function ia(b) {
   if (!r.ok) { console.error('IA respondeu', r.status); throw erro(502, 'upstream_error'); } const t = (await r.json()).content.filter(c => c.type === 'text').map(c => c.text).join(''); try { return JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)); } catch { throw erro(502, 'invalid_json'); }
 }
 async function api(req, res, rota) {
-  const u = sessao(req), [r, a, b, x] = rota.split('/'), G = req.method === 'GET';
+  const G = req.method === 'GET', [r, a, b, x] = rota.split('/');
+  if (r === 'pay' && a === 'webhook' && !x && !G) { limite('wh' + ip(req), 300, 6e4); return PAG.webhook(b, req, await bruto(req, 5e5), new URL(req.url, 'http://x').searchParams); }
+  const u = sessao(req);
   if (!G && (req.method !== 'POST' || req.headers['x-barbapp'] !== '1')) nega();
   if (G) {
-    if (rota === 'saude') return { ok: true }; if (rota === 'eu') return u ? { id: u.id, nome: u.nome, nivel: u.admin ? 'admin' : 'usuario', bloqueado: u.bloqueado, ia: !!CHAVE && !u.bloqueado } : {};
+    if (rota === 'saude') return { ok: true, pagamento: PAG.ativo ? PAG.provedor + (PAG.teste ? ' (teste)' : '') : null }; if (rota === 'eu') return u ? { id: u.id, nome: u.nome, nivel: u.admin ? 'admin' : 'usuario', bloqueado: u.bloqueado, ia: !!CHAVE && !u.bloqueado, online: PAG.ativo } : { online: PAG.ativo };
     if (rota === 'eventos') { if (ouvintes.size > 2000) throw erro(503, 'unavailable'); res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); res.write(': ok\n\n'); const o = { u, res }; ouvintes.add(o); res.on('close', () => ouvintes.delete(o)); res.on('error', () => ouvintes.delete(o)); return null; }
+    if (rota === 'col/pagos') return { docs: u ? PAG.lista(u) : [] }; if (r === 'pagamento' && a && !b) { if (!u) nega(); limite('pgs' + u.id, 60, 6e4); return PAG.situacao(u, a); }
     if (r === 'col' && a && !b) { if (!podeLer(u, a)) return { docs: [] }; return { docs: Q.col.all(a).map(d => { const data = JSON.parse(d.data); if (a === 'papeis' && !u?.admin) delete data.nome; return { id: d.id, data }; }) }; }
     if (r === 'doc' && a && b && !x) { const d = podeLer(u, a, b) ? ler(a, b) : null; if (d && a === 'papeis' && !u?.admin) delete d.nome; return { data: d }; }
     if (rota === 'usuarios') { if (!u?.admin) nega(); return { usuarios: q('SELECT id,email,nome,nivel FROM usuarios ORDER BY em DESC').all() }; } throw erro(404, 'invalid_argument', 'Não encontrado');
@@ -100,6 +106,8 @@ async function api(req, res, rota) {
   if (rota === 'senha') { limite('sen' + u.id, 8, 9e5); if (!await confere(String(d.atual || '').slice(0, 200), u.hash)) throw erro(403, 'invalid_argument', 'Senha atual incorreta'); q('UPDATE usuarios SET hash=? WHERE id=?').run(await cifra(senhaOk(d.nova)), u.id); q('DELETE FROM sessoes WHERE uid=? AND token<>?').run(u.id, u.token); return { ok: true }; }
   if (rota === 'excluir') { if (u.admin && admins() < 2) nega('Crie outro administrador antes'); const hj = agora().d; for (const i of Object.keys(ler('pedidos', u.id)?.items || {})) { const s = ler('slots', i); if (s && s.data >= hj && ['pendente', 'confirmado'].includes(s.status)) Q.por.run('slots', i, JSON.stringify({ ...s, status: 'cancelado' }), Date.now()); } for (const c of ['pedidos', 'votos', 'papeis']) Q.tira.run(c, u.id); q('DELETE FROM sessoes WHERE uid=?').run(u.id); q('DELETE FROM usuarios WHERE id=?').run(u.id); ['slots', 'pedidos', 'votos'].forEach(c => avisa(c)); derruba(u.id); return { ok: true }; }
   if (r === 'doc' && a && b && !x) { limite('esc' + u.id, 240, 6e4); escreve(u, a, b, d.op, d.data); return { ok: true }; }
+  if (rota === 'pagar') { if (u.bloqueado) nega(); limite('pag' + u.id, 12, 6e5); return PAG.abrir(u, String(d.slot || '').slice(0, 64)); }
+  if (rota === 'reembolso') { if (!u.admin) nega(); return PAG.reembolsar(String(d.id || '').slice(0, 64)); }
   if (rota === 'ia') { if (!CHAVE || u.bloqueado) nega(); limite('ia' + u.id, IA_DIA, 864e5); return { valor: await ia(d) }; }
   if (r === 'usuarios' && a && !b) {
     if (!u.admin) nega(); const k = Q.uid.get(a); if (!k) throw erro(404, 'invalid_argument', 'Conta não encontrada');
@@ -112,7 +120,7 @@ async function api(req, res, rota) {
 // ---------- arquivos ----------
 const TIPO = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.LICENSE': 'text/plain' }, ARQ = new Map();
 for (const f of fs.readdirSync(PUB, { recursive: true })) { const p = path.join(PUB, f); if (fs.statSync(p).isFile()) { const d = fs.readFileSync(p); ARQ.set('/' + f.split(path.sep).join('/'), { d, z: require('node:zlib').gzipSync(d), t: TIPO[path.extname(f)] || 'application/octet-stream', e: '"' + sha(d).slice(0, 20) + '"' }); } }
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const STR = PAG.ativo && PAG.provedor === 'stripe', SJ = STR ? ' https://js.stripe.com https://*.js.stripe.com https://checkout.stripe.com' : '', CSP = `default-src 'none'; script-src 'self'${SJ}; frame-src ${STR ? "https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com https://checkout.stripe.com" : "'none'"}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:${STR ? ' https://*.stripe.com' : ''}; media-src blob:; connect-src 'self'${STR ? ' https://api.stripe.com https://checkout.stripe.com' : ''}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 const srv = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); if (seguro(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   const p = String(req.url).split('?')[0];
@@ -124,5 +132,9 @@ const srv = http.createServer(async (req, res) => {
 
 const [cmd, arg] = process.argv.slice(2);
 if (cmd === 'criar-admin') (async () => { const e = emailOk(arg), s = provisoria(), k = Q.email.get(e); k ? q("UPDATE usuarios SET nivel='admin', hash=? WHERE id=?").run(await cifra(s), k.id) : q('INSERT INTO usuarios VALUES(?,?,?,?,?,?)').run(crypto.randomBytes(9).toString('base64url'), e, 'Administrador', await cifra(s), 'admin', Date.now()); if (k) { q('DELETE FROM sessoes WHERE uid=?').run(k.id); Q.tira.run('papeis', k.id); } console.log(`Administrador: ${e}\nSenha provisória: ${s}\nTroque em Conta depois de entrar.`); })().catch(e => { console.error(e.message); process.exit(1); });
+else if (cmd === 'primeiro-admin') (async () => { // lê e-mail e senha da entrada; não faz nada se já houver administrador
+  if (admins()) return console.log('Administrador já existe; nada mudou.'); const [e, p] = fs.readFileSync(0, 'utf8').split(/\r?\n/), email = emailOk(e), h = await cifra(senhaOk(p)), k = Q.email.get(email);
+  k ? q("UPDATE usuarios SET nivel='admin', hash=? WHERE id=?").run(h, k.id) : q('INSERT INTO usuarios VALUES(?,?,?,?,?,?)').run(crypto.randomBytes(9).toString('base64url'), email, 'Administrador', h, 'admin', Date.now()); if (k) q('DELETE FROM sessoes WHERE uid=?').run(k.id); console.log('Administrador criado.');
+})().catch(e => { console.error('Administrador não criado: ' + e.message); process.exit(1); });
 else if (cmd === 'backup') { const f = path.join(DADOS, 'backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.db'); q('VACUUM INTO ?').run(f); console.log(f); }
 else { srv.listen(PORTA, HOST, () => console.log(`Barbapp em http://${HOST}:${PORTA}`)); for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { ouvintes.forEach(o => o.res.end()); srv.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); }); }

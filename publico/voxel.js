@@ -30,7 +30,7 @@ const VOX = (() => {
   if (!T) return { CORTES, BARBAS, by, cresce, cresceB };
 
   T.ColorManagement.legacyMode = false;
-  const still = matchMedia('(prefers-reduced-motion:reduce)');
+  const still = { get matches() { return window.PARADO ? PARADO() : matchMedia('(prefers-reduced-motion:reduce)').matches; } };
   const rnd = (a, b, c) => { const s = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453; return s - Math.floor(s); };
 
   function rounded(r = .13) {
@@ -170,7 +170,7 @@ const VOX = (() => {
     }
     size() {
       const w = this.cv.clientWidth, h = this.cv.clientHeight; if (!w || !h) return; this.r.setSize(w, h, false); const a = this.cam.aspect = w / h;
-      if (this.tipo === 'loja') { const larg = w > 820; const d = Math.max(13.5, (larg ? 16.5 / Math.min(1, a / 1.55) : 17.2 / Math.min(a, 1.25))); this.cam.position.set(0, 4.6, d); this.cam.lookAt(0, larg ? 1.7 : 2.1, 0); larg ? this.cam.setViewOffset(w, h, -w * .19, 0, w, h) : this.cam.clearViewOffset(); }
+      if (this.tipo === 'loja') { const larg = w > 780; const d = Math.max(13.5, (larg ? 16.5 / Math.min(1, a / 1.55) : 17.2 / Math.min(a, 1.25))); this.cam.position.set(0, 4.6, d); this.cam.lookAt(0, larg ? 1.7 : 2.15, 0); larg ? this.cam.setViewOffset(w, h, -w * .19, 0, w, h) : this.cam.clearViewOffset(); }
       else { this.cam.position.set(0, .3, 5.4 / Math.min(1, a)); this.cam.lookAt(0, -.12, 0); }
       this.cam.updateProjectionMatrix(); this.draw();
     }

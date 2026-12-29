@@ -13,52 +13,55 @@ App de barbearia com área pública, contas de usuário e painel de administraç
 
 O servidor aplica as regras em cada pedido. Esconder botões na tela é só conveniência.
 
-## Instalar em barbapp.m3d.pro
+## Publicar em barbapp.m3d.pro
 
-Antes:
+Cada push na `main` testa e publica pelo GitHub Actions, no mesmo servidor do APPET. Em Settings, Secrets and variables, Actions, crie os segredos:
 
-1. Crie no DNS de `m3d.pro` um registro A `barbapp` com o IP do servidor.
-2. Libere as portas 80 e 443 no firewall.
-3. Instale `docker` com o plugin compose, `nginx`, `curl`, `certbot` e `python3-certbot-nginx`.
+| Segredo | Para quê |
+| --- | --- |
+| `VPS_SSH_KEY` | Obrigatório. A mesma chave SSH usada no repositório `appet` |
+| `ADMIN_EMAIL` e `ADMIN_SENHA` | Criam o primeiro administrador. A senha precisa de 10 caracteres ou mais |
+| `BARBAPP_ENV` | Opcional. Linhas `CHAVE=valor` só deste app, como `STRIPE_WEBHOOK_SECRET` |
 
-Depois:
+Depois, em Actions, Publicar, toque em Run workflow. A publicação:
 
-```bash
-git clone https://github.com/LACibermedicina/Barbapp.git
-cd Barbapp
-sudo ./deploy/instalar.sh --email voce@exemplo.com
-```
+- só continua se o DNS do domínio apontar para o servidor configurado;
+- instala em `/opt/barbapp` um Node só deste app, sem mexer no dos outros;
+- escolhe uma porta livre a partir de 3100, escuta só em `127.0.0.1` e roda como serviço `barbapp`;
+- cria o proxy reverso no nginx, testa antes de aplicar e pede o certificado HTTPS.
 
-O script:
+Os dados ficam em `/var/lib/barbapp`, fora da pasta trocada a cada publicação.
 
-- escolhe a primeira porta livre de 3080 a 3999 e guarda em `.env` (use `--porta` para fixar outra, de 1024 a 65535);
-- sobe o app, que escuta só em `127.0.0.1`;
-- cria o proxy reverso no nginx e testa a configuração antes de aplicar. Se o domínio já estiver em outro arquivo, para sem mexer nele;
-- pede o certificado HTTPS;
-- cria o administrador com esse e-mail e mostra a senha provisória uma única vez.
-
-Entre em Conta, troque a senha e preencha Painel, Ajustes.
-
-## Atualizar
-
-```bash
-git pull && sudo ./deploy/instalar.sh --email voce@exemplo.com
-```
-
-A porta, os dados e o certificado são mantidos.
+Sem GitHub Actions, copie o repositório para `/opt/barbapp` e rode `sudo bash deploy/instalar.sh --email voce@exemplo.com`.
 
 ## Tarefas comuns
 
 ```bash
-sudo docker compose logs -f app                                        # registros
-sudo docker compose exec app node servidor/server.js backup            # cópia do banco em /dados
-sudo docker compose cp app:/dados ./copia-dados                        # traz as cópias para fora
-sudo docker compose exec app node servidor/server.js criar-admin EMAIL # nova senha de administrador
+journalctl -u barbapp -f
+cd /opt/barbapp
+sudo -u barbapp env DADOS=/var/lib/barbapp node/bin/node servidor/server.js backup             # cópia do banco
+sudo -u barbapp env DADOS=/var/lib/barbapp node/bin/node servidor/server.js criar-admin EMAIL  # nova senha de administrador
 ```
+
+## Pagamentos
+
+Seguem o modelo do APPET: formulário do Stripe dentro do app (cartão, Link e Pix, conforme os métodos ativos na conta) ou Mercado Pago. O cliente com conta paga a própria reserva; pagar na barbearia continua valendo.
+
+1. Se o servidor já tem `/etc/m3d/comum.env` (veja `m3d-env`), as chaves do Stripe são lidas de lá. Senão, ponha `STRIPE_SECRET_KEY` e `STRIPE_PUBLISHABLE_KEY` no segredo `BARBAPP_ENV`.
+2. No Stripe, em Workbench, Webhooks, crie `https://barbapp.m3d.pro/api/pay/webhook/stripe` com `checkout.session.completed` e `checkout.session.async_payment_succeeded`. Ponha o `whsec_` como `STRIPE_WEBHOOK_SECRET` no segredo `BARBAPP_ENV`. Sem ele o app confere cada pagamento por consulta, a cada 10 minutos ou quando o cliente volta.
+3. Publique de novo. Em `/api/saude`, `pagamento` mostra `stripe`, com `(teste)` se a chave for de teste.
+
+Com as chaves comuns, o dinheiro cai na **mesma conta Stripe do APPET**. Cada pagamento leva `app: barbapp` nos metadados. O valor vem sempre da reserva no servidor, e o administrador reembolsa pela Agenda do painel.
+
+Para Mercado Pago: `PAYMENT_PROVIDER=mercadopago` e `MERCADOPAGO_ACCESS_TOKEN`.
+
+## Acessibilidade
+
+Os balões e ícones ficam em `publico/ajuda.js`. Para descrever um botão novo, acrescente uma linha na lista `T` ou use `data-dica="texto"`.
 
 ## IA (opcional)
 
-Preencha `ANTHROPIC_API_KEY` no `.env` e rode o instalador de novo. Ela liga a análise de rosto e os textos de campanha para quem tem conta, até `IA_POR_DIA` por pessoa. O uso é cobrado na conta da chave, e a foto analisada vai para a API da Anthropic. Sem a chave, o resto funciona.
+A chave `ANTHROPIC_API_KEY`, comum aos apps ou no segredo `BARBAPP_ENV`, liga a análise de rosto e os textos de campanha para quem tem conta, até `IA_POR_DIA` por pessoa. O uso é cobrado na conta da chave, e a foto analisada vai para a API da Anthropic. Sem a chave, o resto funciona.
 
 ## Campanhas
 

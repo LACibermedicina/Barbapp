@@ -1,0 +1,23 @@
+[Unit]
+Description=Barbapp (Node.js)
+After=network.target
+
+[Service]
+User=barbapp
+WorkingDirectory=__DIR__
+EnvironmentFile=__DIR__/.env
+# credenciais comuns dos apps m3d.pro (m3d-env); carregadas por último, prevalecem
+EnvironmentFile=-/etc/m3d/comum.env
+Environment=HOST=127.0.0.1 DADOS=/var/lib/barbapp NODE_ENV=production
+ExecStart=__DIR__/node/bin/node servidor/server.js
+StateDirectory=barbapp
+StateDirectoryMode=0700
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
