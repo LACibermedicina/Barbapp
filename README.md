@@ -15,15 +15,18 @@ O servidor aplica as regras em cada pedido. Esconder botões na tela é só conv
 
 ## Publicar em barbapp.m3d.pro
 
-Cada push na `main` testa e publica pelo GitHub Actions, no mesmo servidor do APPET. Em Settings, Secrets and variables, Actions, crie os segredos:
+A publicação usa a chave do servidor guardada no repositório `appet`, sem copiá-la: em `appet`, Actions, **Publicar Barbapp**, toque em Run workflow. Ele chama o `publicar.yml` daqui. Um push na `main` deste repositório só roda os testes.
+
+Segredos opcionais no `appet` (Settings, Secrets and variables, Actions):
 
 | Segredo | Para quê |
 | --- | --- |
-| `VPS_SSH_KEY` | Obrigatório. A mesma chave SSH usada no repositório `appet` |
-| `ADMIN_EMAIL` e `ADMIN_SENHA` | Criam o primeiro administrador. A senha precisa de 10 caracteres ou mais |
-| `BARBAPP_ENV` | Opcional. Linhas `CHAVE=valor` só deste app, como `STRIPE_WEBHOOK_SECRET` |
+| `BARBAPP_ADMIN_EMAIL` e `BARBAPP_ADMIN_SENHA` | Criam o primeiro administrador. A senha precisa de 10 caracteres ou mais |
+| `BARBAPP_ENV` | Linhas `CHAVE=valor` só deste app, como `STRIPE_WEBHOOK_SECRET` |
 
-Depois, em Actions, Publicar, toque em Run workflow. A publicação:
+Para publicar a cada push, crie `VPS_SSH_KEY`, `ADMIN_EMAIL` e `ADMIN_SENHA` neste repositório.
+
+A publicação:
 
 - só continua se o DNS do domínio apontar para o servidor configurado;
 - instala em `/opt/barbapp` um Node só deste app, sem mexer no dos outros;
@@ -59,9 +62,11 @@ Para Mercado Pago: `PAYMENT_PROVIDER=mercadopago` e `MERCADOPAGO_ACCESS_TOKEN`.
 
 Os balões e ícones ficam em `publico/ajuda.js`. Para descrever um botão novo, acrescente uma linha na lista `T` ou use `data-dica="texto"`.
 
-## IA (opcional)
+## IA
 
-A chave `ANTHROPIC_API_KEY`, comum aos apps ou no segredo `BARBAPP_ENV`, liga a análise de rosto e os textos de campanha para quem tem conta, até `IA_POR_DIA` por pessoa. O uso é cobrado na conta da chave, e a foto analisada vai para a API da Anthropic. Sem a chave, o resto funciona.
+Usa as chaves do APPET: as de `/etc/m3d/comum.env` e, para as que faltarem, as de `/opt/appet/server/.env`, lidas a cada publicação. Tenta Claude, Gemini e OpenAI na ordem de `AI_ORDER` até um responder. O provedor sem chave do APPET fica de fora, porque as imagens podem ser fotos de clientes.
+
+Quem tem conta usa até `IA_POR_DIA` análises (padrão 15). O uso é cobrado nas mesmas contas do APPET, e a foto analisada vai para o provedor que responder. A publicação testa cada provedor, e `/api/saude` lista os configurados.
 
 ## Campanhas
 

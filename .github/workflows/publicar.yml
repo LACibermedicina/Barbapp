@@ -1,31 +1,42 @@
 # Testa e publica em barbapp.m3d.pro a cada push na main, no mesmo servidor e modelo do APPET.
 # Segredos (Settings > Secrets and variables > Actions):
-#   VPS_SSH_KEY   obrigatório: a mesma chave SSH usada pelo appet
+#   VPS_SSH_KEY   a mesma chave SSH usada pelo appet
+# Sem VPS_SSH_KEY aqui, só testa. A publicação então sai do repositório appet (Actions > Publicar Barbapp),
+# que chama este arquivo com a chave de lá.
 #   ADMIN_EMAIL e ADMIN_SENHA   criam o primeiro administrador (senha com 10 caracteres ou mais)
 #   BARBAPP_ENV   opcional: linhas CHAVE=valor só deste app, como STRIPE_WEBHOOK_SECRET
-# Variáveis opcionais: VPS_HOST, VPS_USER, VPS_PORT, DOMINIO, EMAIL_CERT
+# Variáveis opcionais: VPS_HOST, VPS_USER, VPS_PORT, BARBAPP_DOMINIO, EMAIL_CERT
 name: Publicar
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      VPS_SSH_KEY: { required: true }
+      ADMIN_EMAIL: { required: false }
+      ADMIN_SENHA: { required: false }
+      BARBAPP_ENV: { required: false }
 permissions:
   contents: read
 concurrency:
-  group: publicar
+  group: publicar-barbapp
   cancel-in-progress: false
 env:
   SERVIDOR: ${{ vars.VPS_HOST || '159.223.22.82' }}
   USUARIO: ${{ vars.VPS_USER || 'root' }}
   PORTA_SSH: ${{ vars.VPS_PORT || '22' }}
-  DOMINIO: ${{ vars.DOMINIO || 'barbapp.m3d.pro' }}
+  DOMINIO: ${{ vars.BARBAPP_DOMINIO || 'barbapp.m3d.pro' }}
   EMAIL_CERT: ${{ vars.EMAIL_CERT }}
 jobs:
   testar:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
+        with:
+          repository: LACibermedicina/Barbapp
+          ref: main
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
       - run: node --test testes/*.test.js
@@ -35,11 +46,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          repository: LACibermedicina/Barbapp
+          ref: main
       - name: Conferir chave e DNS
+        id: chave
         env:
           KEY: ${{ secrets.VPS_SSH_KEY }}
         run: |
-          [ -n "$KEY" ] || { echo "::error::Falta o segredo VPS_SSH_KEY neste repositório. Use a mesma chave do appet (Settings > Secrets and variables > Actions)."; exit 1; }
+          [ -n "$KEY" ] || { echo "::notice::Sem VPS_SSH_KEY aqui: só os testes rodaram. Para publicar, abra o repositório appet > Actions > Publicar Barbapp."; exit 0; }
           IP=$(getent ahostsv4 "$DOMINIO" | awk 'NR==1{print $1}')
           [ "$IP" = "$SERVIDOR" ] || { echo "::error::$DOMINIO aponta para ${IP:-lugar nenhum}, mas o servidor configurado é $SERVIDOR. Nada foi publicado."; exit 1; }
           mkdir -p ~/.ssh; chmod 700 ~/.ssh
@@ -47,11 +62,14 @@ jobs:
           for i in 1 2 3 4 5; do ssh-keyscan -T 15 -p "$PORTA_SSH" "$SERVIDOR" >> ~/.ssh/known_hosts 2>/dev/null && [ -s ~/.ssh/known_hosts ] && break; sleep 10; done
           [ -s ~/.ssh/known_hosts ] || { echo "::error::O servidor não respondeu por SSH."; exit 1; }
           echo "SSH=ssh -i $HOME/.ssh/vps -p $PORTA_SSH -o ServerAliveInterval=30 $USUARIO@$SERVIDOR" >> "$GITHUB_ENV"
+          echo ok=1 >> "$GITHUB_OUTPUT"
           echo "SUDO=$([ "$USUARIO" = root ] || echo 'sudo -n')" >> "$GITHUB_ENV"
       - name: Copiar o app
+        if: steps.chave.outputs.ok
         run: |
           tar czf - publico servidor deploy | $SSH "$SUDO mkdir -p /opt/barbapp && cd /opt/barbapp && $SUDO rm -rf publico servidor deploy && $SUDO tar xzf - --no-same-owner"
       - name: Instalar, proxy reverso e HTTPS
+        if: steps.chave.outputs.ok
         env:
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           ADMIN_SENHA: ${{ secrets.ADMIN_SENHA }}
@@ -60,8 +78,9 @@ jobs:
           D=$($SSH 'umask 077; mktemp -d'); trap '$SSH "rm -rf $D"' EXIT
           printf '%s\n' "$BARBAPP_ENV" | $SSH "umask 077; cat > $D/env"
           if [ -n "$ADMIN_EMAIL" ] && [ -n "$ADMIN_SENHA" ]; then printf '%s\n%s\n' "$ADMIN_EMAIL" "$ADMIN_SENHA" | $SSH "umask 077; cat > $D/admin"; else echo "::warning::Sem ADMIN_EMAIL e ADMIN_SENHA: o site publica, mas ainda sem administrador."; fi
-          $SSH "$SUDO bash /opt/barbapp/deploy/instalar.sh --dominio '$DOMINIO' ${EMAIL_CERT:+--email '$EMAIL_CERT'} --env $D/env --admin $D/admin"
+          $SSH "$SUDO bash /opt/barbapp/deploy/instalar.sh --dominio '$DOMINIO' ${EMAIL_CERT:+--email '$EMAIL_CERT'} --env $D/env --admin $D/admin --ia-de /opt/appet/server/.env"
       - name: Conferir de fora
+        if: steps.chave.outputs.ok
         run: |
           for i in 1 2 3 4 5 6; do curl -fsS --max-time 15 "https://$DOMINIO/api/saude" && exit 0; sleep 5; done
           echo "::error::https://$DOMINIO ainda não abriu. Veja os avisos do passo anterior."; exit 1

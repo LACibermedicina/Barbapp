@@ -2,10 +2,11 @@
 # Instala ou atualiza o Barbapp: serviço systemd em porta livre, proxy reverso no nginx e HTTPS.
 # É o que o GitHub Actions roda. À mão, na pasta do app: sudo bash deploy/instalar.sh [--dominio D] [--email E] [--porta N] [--env ARQ] [--admin ARQ]
 #   --env    linhas CHAVE=valor para juntar ao .env     --admin  1ª linha e-mail, 2ª linha senha (só usado se não houver administrador)
+#   --ia-de  .env de outro app do servidor de onde copiar só as chaves de IA (o arquivo comum continua prevalecendo)
 set -euo pipefail
 cd "$(dirname "$0")/.."; DIR=$(pwd)
-DOMINIO=barbapp.m3d.pro; EMAIL=; PEDIDA=; ENV_NOVO=; ADMIN=
-while [ $# -gt 0 ]; do case "$1" in --dominio) DOMINIO=$2;; --email) EMAIL=$2;; --porta) PEDIDA=$2;; --env) ENV_NOVO=$2;; --admin) ADMIN=$2;; *) echo "Opção desconhecida: $1"; exit 2;; esac; shift 2; done
+DOMINIO=barbapp.m3d.pro; EMAIL=; PEDIDA=; ENV_NOVO=; ADMIN=; IA_DE=
+while [ $# -gt 0 ]; do case "$1" in --dominio) DOMINIO=$2;; --email) EMAIL=$2;; --porta) PEDIDA=$2;; --env) ENV_NOVO=$2;; --admin) ADMIN=$2;; --ia-de) IA_DE=$2;; *) echo "Opção desconhecida: $1"; exit 2;; esac; shift 2; done
 falha() { echo "ERRO: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || falha "rode com sudo"
 [[ $DOMINIO =~ ^[A-Za-z0-9.-]+$ ]] || falha "domínio inválido"
@@ -25,6 +26,7 @@ touch .env; chmod 600 .env
 ler() { sed -n "s/^$1=//p" .env | tail -1; }
 grava() { sed -i "/^$1=/d" .env; printf '%s=%s\n' "$1" "$2" >> .env; }
 if [ -n "$ENV_NOVO" ] && [ -s "$ENV_NOVO" ]; then while IFS= read -r l; do l=${l%$'\r'}; [[ $l =~ ^([A-Z][A-Z0-9_]*)=(.+)$ ]] || continue; case "${BASH_REMATCH[1]}" in PORT|HOST|DADOS|PUBLIC_URL|PROXY|NODE_*|LD_*|PATH) continue;; esac; grava "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; done < "$ENV_NOVO"; fi
+if [ -n "$IA_DE" ] && [ -r "$IA_DE" ]; then N=0; while IFS= read -r l; do l=${l%$'\r'}; [[ $l =~ ^((ANTHROPIC_API_KEY|ANTHROPIC_MODEL|CLAUDE_MODEL|GEMINI_[A-Z_]+|GOOGLE_API_KEY|OPENAI_[A-Z_]+|AI_ORDER))=(.+)$ ]] || continue; grava "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"; N=$((N+1)); done < "$IA_DE"; echo "IA: $N configurações lidas de $IA_DE"; fi
 ocupada() { ss -Hltn | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 PORTA=$(ler PORT)
 if [ -n "$PEDIDA" ] && [ "$PEDIDA" != "$PORTA" ]; then [[ $PEDIDA =~ ^[0-9]+$ ]] && [ "$PEDIDA" -gt 1023 ] && [ "$PEDIDA" -lt 65536 ] || falha "use uma porta de 1024 a 65535"; ocupada "$PEDIDA" && falha "a porta $PEDIDA está em uso"; PORTA=$PEDIDA; fi
@@ -67,4 +69,5 @@ if [ ! -f "$CERT/fullchain.pem" ]; then
   else echo "AVISO: sem certificado HTTPS. Confira se o certbot está instalado e se $DOMINIO aponta para este servidor. Rode de novo depois."; fi
 fi
 [ -z "$ADMIN" ] || [ ! -s "$ADMIN" ] || runuser -u barbapp -- env DADOS=/var/lib/barbapp node/bin/node servidor/server.js primeiro-admin < "$ADMIN"
+( for f in .env /etc/m3d/comum.env; do [ -r $f ] || continue; while IFS= read -r l; do [[ $l =~ ^[A-Z_][A-Z0-9_]*=.+ ]] && export "$l"; done < $f; done; export DADOS=/var/lib/barbapp; timeout 200 runuser -u barbapp -- node/bin/node servidor/server.js testar-ia 2>/dev/null ) || true
 echo "Situação: $(curl -fs "http://127.0.0.1:$PORTA/api/saude")"; echo "Pronto: $DOMINIO -> 127.0.0.1:$PORTA"

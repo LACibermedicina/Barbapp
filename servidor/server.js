@@ -3,7 +3,8 @@
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), vm = require('node:vm');
 const { DatabaseSync } = require('node:sqlite');
 const PORTA = +process.env.PORT || 3000, HOST = process.env.HOST || '127.0.0.1', DADOS = process.env.DADOS || path.join(__dirname, '..', 'dados');
-const PROXY = process.env.PROXY !== '0', CHAVE = process.env.ANTHROPIC_API_KEY || '', MODELO = process.env.MODELO_IA || 'claude-sonnet-5-6', IA_DIA = +process.env.IA_POR_DIA || 15, FUSO = process.env.FUSO || 'America/Sao_Paulo';
+const PROXY = process.env.PROXY !== '0', IA_DIA = +process.env.IA_POR_DIA || 15, FUSO = process.env.FUSO || 'America/Sao_Paulo';
+const IA = require('./ia.js'), temIA = IA.provedores().length > 0;
 const PUB = path.join(__dirname, '..', 'publico'), PADRAO = vm.runInNewContext(fs.readFileSync(path.join(PUB, 'padrao.js'), 'utf8') + ';PADRAO');
 fs.mkdirSync(DADOS, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(path.join(DADOS, 'barbapp.db'));
@@ -81,9 +82,8 @@ const bruto = (req, max) => new Promise((ok, no) => { let n = 0; const p = []; r
 const corpo = (req, max) => new Promise((ok, no) => { let n = 0; const p = []; req.on('data', d => { n += d.length; if (n > max) { no(erro(413, 'invalid_argument', 'Envio grande demais')); req.destroy(); } else p.push(d); }); req.on('end', () => { try { const j = JSON.parse(Buffer.concat(p).toString() || '{}'); obj(j) ? ok(j) : no(erro(400, 'invalid_argument')); } catch { no(erro(400, 'invalid_argument')); } }); req.on('error', no); });
 const admins = () => q("SELECT count(*) n FROM usuarios WHERE nivel='admin'").get().n;
 async function ia(b) {
-  const im = (Array.isArray(b.imagens) ? b.imagens : []).slice(0, 2).filter(x => typeof x === 'string' && /^[A-Za-z0-9+/=]+$/.test(x)), texto = String(b.texto || '').slice(0, 6000);
-  const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', signal: AbortSignal.timeout(120000), headers: { 'x-api-key': CHAVE, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model: MODELO, max_tokens: 4000, messages: [{ role: 'user', content: [...im.map(d => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d } })), { type: 'text', text: texto }] }] }) });
-  if (!r.ok) { console.error('IA respondeu', r.status); throw erro(502, 'upstream_error'); } const t = (await r.json()).content.filter(c => c.type === 'text').map(c => c.text).join(''); try { return JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)); } catch { throw erro(502, 'invalid_json'); }
+  const im = (Array.isArray(b.imagens) ? b.imagens : []).slice(0, 2).filter(x => typeof x === 'string' && /^[A-Za-z0-9+/=]+$/.test(x));
+  try { return await IA.perguntar(String(b.texto || '').slice(0, 6000), im); } catch { throw erro(502, 'upstream_error'); }
 }
 async function api(req, res, rota) {
   const G = req.method === 'GET', [r, a, b, x] = rota.split('/');
@@ -91,7 +91,7 @@ async function api(req, res, rota) {
   const u = sessao(req);
   if (!G && (req.method !== 'POST' || req.headers['x-barbapp'] !== '1')) nega();
   if (G) {
-    if (rota === 'saude') return { ok: true, pagamento: PAG.ativo ? PAG.provedor + (PAG.teste ? ' (teste)' : '') : null }; if (rota === 'eu') return u ? { id: u.id, nome: u.nome, nivel: u.admin ? 'admin' : 'usuario', bloqueado: u.bloqueado, ia: !!CHAVE && !u.bloqueado, online: PAG.ativo } : { online: PAG.ativo };
+    if (rota === 'saude') return { ok: true, pagamento: PAG.ativo ? PAG.provedor + (PAG.teste ? ' (teste)' : '') : null, ia: IA.provedores() }; if (rota === 'eu') return u ? { id: u.id, nome: u.nome, nivel: u.admin ? 'admin' : 'usuario', bloqueado: u.bloqueado, ia: temIA && !u.bloqueado, online: PAG.ativo } : { online: PAG.ativo };
     if (rota === 'eventos') { if (ouvintes.size > 2000) throw erro(503, 'unavailable'); res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); res.write(': ok\n\n'); const o = { u, res }; ouvintes.add(o); res.on('close', () => ouvintes.delete(o)); res.on('error', () => ouvintes.delete(o)); return null; }
     if (rota === 'col/pagos') return { docs: u ? PAG.lista(u) : [] }; if (r === 'pagamento' && a && !b) { if (!u) nega(); limite('pgs' + u.id, 60, 6e4); return PAG.situacao(u, a); }
     if (r === 'col' && a && !b) { if (!podeLer(u, a)) return { docs: [] }; return { docs: Q.col.all(a).map(d => { const data = JSON.parse(d.data); if (a === 'papeis' && !u?.admin) delete data.nome; return { id: d.id, data }; }) }; }
@@ -108,7 +108,7 @@ async function api(req, res, rota) {
   if (r === 'doc' && a && b && !x) { limite('esc' + u.id, 240, 6e4); escreve(u, a, b, d.op, d.data); return { ok: true }; }
   if (rota === 'pagar') { if (u.bloqueado) nega(); limite('pag' + u.id, 12, 6e5); return PAG.abrir(u, String(d.slot || '').slice(0, 64)); }
   if (rota === 'reembolso') { if (!u.admin) nega(); return PAG.reembolsar(String(d.id || '').slice(0, 64)); }
-  if (rota === 'ia') { if (!CHAVE || u.bloqueado) nega(); limite('ia' + u.id, IA_DIA, 864e5); return { valor: await ia(d) }; }
+  if (rota === 'ia') { if (!temIA || u.bloqueado) nega(); limite('ia' + u.id, IA_DIA, 864e5); return { valor: await ia(d) }; }
   if (r === 'usuarios' && a && !b) {
     if (!u.admin) nega(); const k = Q.uid.get(a); if (!k) throw erro(404, 'invalid_argument', 'Conta não encontrada');
     if (d.senha) { const s = provisoria(); q('UPDATE usuarios SET hash=? WHERE id=?').run(await cifra(s), a); q('DELETE FROM sessoes WHERE uid=?').run(a); derruba(a); return { senha: s }; }
@@ -136,5 +136,6 @@ else if (cmd === 'primeiro-admin') (async () => { // lê e-mail e senha da entra
   if (admins()) return console.log('Administrador já existe; nada mudou.'); const [e, p] = fs.readFileSync(0, 'utf8').split(/\r?\n/), email = emailOk(e), h = await cifra(senhaOk(p)), k = Q.email.get(email);
   k ? q("UPDATE usuarios SET nivel='admin', hash=? WHERE id=?").run(h, k.id) : q('INSERT INTO usuarios VALUES(?,?,?,?,?,?)').run(crypto.randomBytes(9).toString('base64url'), email, 'Administrador', h, 'admin', Date.now()); if (k) q('DELETE FROM sessoes WHERE uid=?').run(k.id); console.log('Administrador criado.');
 })().catch(e => { console.error('Administrador não criado: ' + e.message); process.exit(1); });
+else if (cmd === 'testar-ia') IA.testar().then(o => { console.log('IA:', Object.keys(o).length ? Object.entries(o).map(x => x.join(' ')).join('; ') : 'nenhuma chave configurada'); });
 else if (cmd === 'backup') { const f = path.join(DADOS, 'backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.db'); q('VACUUM INTO ?').run(f); console.log(f); }
 else { srv.listen(PORTA, HOST, () => console.log(`Barbapp em http://${HOST}:${PORTA}`)); for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { ouvintes.forEach(o => o.res.end()); srv.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); }); }
