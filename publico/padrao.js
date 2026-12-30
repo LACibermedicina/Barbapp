@@ -1,6 +1,6 @@
 // Configuração inicial da barbearia. O administrador troca tudo em Painel, Ajustes.
 var PADRAO = {
-  nome: 'Barbapp', whats: '', endereco: '', google: '', nota: '', avaliacoes: '', dev: 'Desenvolvido com Claude', passo: 30,
+  nome: 'Barbapp', whats: '', endereco: '', google: '', nota: '', avaliacoes: '', dev: '', passo: 30,
   horas: [null, ['09:00', '19:00'], ['09:00', '19:00'], ['09:00', '19:00'], ['09:00', '20:00'], ['09:00', '20:00'], ['08:00', '17:00']],
   pagamentos: ['Dinheiro', 'Pix', 'Débito', 'Crédito', 'Bolsa Estudo'],
   barbeiros: [{ id: 'b1', nome: 'Caio', esp: 'Degradê e navalhado', cor: '#6b3418', folga: 1 }, { id: 'b2', nome: 'Davi', esp: 'Barba e toalha quente', cor: '#17100e', folga: 2 }, { id: 'b3', nome: 'Lia', esp: 'Cachos e tranças', cor: '#8a2f1c', folga: 3 }],
