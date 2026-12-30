@@ -17,14 +17,24 @@ O servidor aplica as regras em cada pedido. Esconder botões na tela é só conv
 
 A publicação usa a chave do servidor guardada no repositório `appet`, sem copiá-la: em `appet`, Actions, **Publicar Barbapp**, toque em Run workflow. Ele chama o `publicar.yml` daqui. Um push na `main` deste repositório só roda os testes.
 
-Segredos opcionais no `appet` (Settings, Secrets and variables, Actions):
+### Rotina de credenciais
+
+O mesmo workflow confere as credenciais, copia o que existe para este repositório, publica e escreve um relatório na página da execução. Ele nunca mostra valores.
+
+Crie em `appet`, Settings, Secrets and variables, Actions:
 
 | Segredo | Para quê |
 | --- | --- |
-| `BARBAPP_ADMIN_EMAIL` e `BARBAPP_ADMIN_SENHA` | Criam o primeiro administrador. A senha precisa de 10 caracteres ou mais |
-| `BARBAPP_ENV` | Linhas `CHAVE=valor` só deste app, como `STRIPE_WEBHOOK_SECRET` |
+| `BARBAPP_ADMIN_EMAIL` e `BARBAPP_ADMIN_SENHA` | Primeiro administrador. A senha precisa de 10 caracteres ou mais. Só valem enquanto não houver administrador |
+| `BARBAPP_TOKEN` | Opcional. Token do GitHub restrito a este repositório, com permissão **Secrets: Read and write**. Com ele a rotina copia para cá `VPS_SSH_KEY`, `ADMIN_EMAIL`, `ADMIN_SENHA` e `BARBAPP_ENV`, e cada push na `main` daqui passa a publicar. Apague-o depois de usar |
+| `BARBAPP_ENV` | Opcional. Linhas `CHAVE=valor` só deste app |
 
-Para publicar a cada push, crie `VPS_SSH_KEY`, `ADMIN_EMAIL` e `ADMIN_SENHA` neste repositório.
+Opções ao rodar:
+
+- **Pagamento online:** manter, ligar ou desligar. Desligado, o app não abre cobranças novas, mas ainda confere e reembolsa as antigas.
+- **Criar webhook do Stripe:** cadastra o aviso na conta Stripe e guarda o segredo no servidor.
+
+As chaves de IA e do Stripe são lidas no próprio servidor e não precisam de segredo aqui.
 
 A publicação:
 
@@ -51,7 +61,7 @@ sudo -u barbapp env DADOS=/var/lib/barbapp node/bin/node servidor/server.js cria
 Seguem o modelo do APPET: formulário do Stripe dentro do app (cartão, Link e Pix, conforme os métodos ativos na conta) ou Mercado Pago. O cliente com conta paga a própria reserva; pagar na barbearia continua valendo.
 
 1. Se o servidor já tem `/etc/m3d/comum.env` (veja `m3d-env`), as chaves do Stripe são lidas de lá. Senão, ponha `STRIPE_SECRET_KEY` e `STRIPE_PUBLISHABLE_KEY` no segredo `BARBAPP_ENV`.
-2. No Stripe, em Workbench, Webhooks, crie `https://barbapp.m3d.pro/api/pay/webhook/stripe` com `checkout.session.completed` e `checkout.session.async_payment_succeeded`. Ponha o `whsec_` como `STRIPE_WEBHOOK_SECRET` no segredo `BARBAPP_ENV`. Sem ele o app confere cada pagamento por consulta, a cada 10 minutos ou quando o cliente volta.
+2. Rode a rotina de credenciais com **Criar webhook do Stripe** marcado. Sem webhook, o app confere cada pagamento por consulta, a cada 10 minutos ou quando o cliente volta.
 3. Publique de novo. Em `/api/saude`, `pagamento` mostra `stripe`, com `(teste)` se a chave for de teste.
 
 Com as chaves comuns, o dinheiro cai na **mesma conta Stripe do APPET**. Cada pagamento leva `app: barbapp` nos metadados. O valor vem sempre da reserva no servidor, e o administrador reembolsa pela Agenda do painel.

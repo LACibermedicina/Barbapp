@@ -3,12 +3,14 @@
 # É o que o GitHub Actions roda. À mão, na pasta do app: sudo bash deploy/instalar.sh [--dominio D] [--email E] [--porta N] [--env ARQ] [--admin ARQ]
 #   --env    linhas CHAVE=valor para juntar ao .env     --admin  1ª linha e-mail, 2ª linha senha (só usado se não houver administrador)
 #   --ia-de  .env de outro app do servidor de onde copiar só as chaves de IA (o arquivo comum continua prevalecendo)
+#   --pagamento ligar|desligar|manter   --webhook-stripe true (cria o aviso na conta Stripe)
 set -euo pipefail
 cd "$(dirname "$0")/.."; DIR=$(pwd)
-DOMINIO=barbapp.m3d.pro; EMAIL=; PEDIDA=; ENV_NOVO=; ADMIN=; IA_DE=
-while [ $# -gt 0 ]; do case "$1" in --dominio) DOMINIO=$2;; --email) EMAIL=$2;; --porta) PEDIDA=$2;; --env) ENV_NOVO=$2;; --admin) ADMIN=$2;; --ia-de) IA_DE=$2;; *) echo "Opção desconhecida: $1"; exit 2;; esac; shift 2; done
+DOMINIO=barbapp.m3d.pro; EMAIL=; PEDIDA=; ENV_NOVO=; ADMIN=; IA_DE=; WEBHOOK=; PAGAMENTO=
+while [ $# -gt 0 ]; do case "$1" in --dominio) DOMINIO=$2;; --email) EMAIL=$2;; --porta) PEDIDA=$2;; --env) ENV_NOVO=$2;; --admin) ADMIN=$2;; --ia-de) IA_DE=$2;; --webhook-stripe) WEBHOOK=$2;; --pagamento) PAGAMENTO=$2;; *) echo "Opção desconhecida: $1"; exit 2;; esac; shift 2; done
 falha() { echo "ERRO: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || falha "rode com sudo"
+exec 9>/var/lock/barbapp.lock; flock -w 600 9 || falha "outra publicação está em andamento"
 [[ $DOMINIO =~ ^[A-Za-z0-9.-]+$ ]] || falha "domínio inválido"
 for c in nginx ss curl tar sha256sum; do command -v $c >/dev/null || falha "instale $c antes de continuar"; done
 
@@ -32,10 +34,12 @@ PORTA=$(ler PORT)
 if [ -n "$PEDIDA" ] && [ "$PEDIDA" != "$PORTA" ]; then [[ $PEDIDA =~ ^[0-9]+$ ]] && [ "$PEDIDA" -gt 1023 ] && [ "$PEDIDA" -lt 65536 ] || falha "use uma porta de 1024 a 65535"; ocupada "$PEDIDA" && falha "a porta $PEDIDA está em uso"; PORTA=$PEDIDA; fi
 if [ -z "$PORTA" ]; then USADAS=$(grep -RhoE '127\.0\.0\.1:[0-9]+' /etc/nginx 2>/dev/null | cut -d: -f2 || true); for p in $(seq 3100 3999); do ocupada "$p" || grep -qx "$p" <<<"$USADAS" || { PORTA=$p; break; }; done; fi
 [ -n "$PORTA" ] || falha "nenhuma porta livre de 3100 a 3999"
+case "$PAGAMENTO" in desligar) grava PAGAMENTO_ONLINE nao;; ligar) grava PAGAMENTO_ONLINE sim;; esac
 grava PORT "$PORTA"; grava PUBLIC_URL "https://$DOMINIO"; echo "Porta interna: $PORTA"
 
 chown -R root:barbapp "$DIR"; chmod -R g+rX,o-rwx "$DIR"; chmod 600 .env; chown root:root .env
 sed "s#__DIR__#$DIR#g" deploy/barbapp.service > /etc/systemd/system/barbapp.service
+carrega() { local f l; for f in .env /etc/m3d/comum.env; do [ -r $f ] || continue; while IFS= read -r l; do [[ $l =~ ^[A-Z_][A-Z0-9_]*=.+ ]] && export "$l"; done < $f; done; export DADOS=/var/lib/barbapp; }
 systemctl daemon-reload; systemctl enable barbapp >/dev/null 2>&1 || true; systemctl restart barbapp
 for i in $(seq 30); do curl -fs "http://127.0.0.1:$PORTA/api/saude" >/dev/null && break; [ "$i" = 30 ] && { journalctl -u barbapp -n 30 --no-pager || true; falha "o app não subiu"; }; sleep 1; done
 echo "App no ar em 127.0.0.1:$PORTA"
@@ -69,5 +73,6 @@ if [ ! -f "$CERT/fullchain.pem" ]; then
   else echo "AVISO: sem certificado HTTPS. Confira se o certbot está instalado e se $DOMINIO aponta para este servidor. Rode de novo depois."; fi
 fi
 [ -z "$ADMIN" ] || [ ! -s "$ADMIN" ] || runuser -u barbapp -- env DADOS=/var/lib/barbapp node/bin/node servidor/server.js primeiro-admin < "$ADMIN"
-( for f in .env /etc/m3d/comum.env; do [ -r $f ] || continue; while IFS= read -r l; do [[ $l =~ ^[A-Z_][A-Z0-9_]*=.+ ]] && export "$l"; done < $f; done; export DADOS=/var/lib/barbapp; timeout 200 runuser -u barbapp -- node/bin/node servidor/server.js testar-ia 2>/dev/null ) || true
+if [ "$WEBHOOK" = true ]; then W=$(mktemp -d); chown barbapp "$W"; ( carrega; timeout 60 runuser -u barbapp -- node/bin/node servidor/server.js criar-webhook "$W/s" 2>/dev/null ) || true; if [ -s "$W/s" ]; then grava STRIPE_WEBHOOK_SECRET_BARBAPP "$(sed -n 's/^STRIPE_WEBHOOK_SECRET_BARBAPP=//p' "$W/s")"; systemctl restart barbapp; for i in $(seq 20); do curl -fs "http://127.0.0.1:$PORTA/api/saude" >/dev/null && break; sleep 1; done; fi; rm -rf "$W"; fi
+( carrega; timeout 200 runuser -u barbapp -- node/bin/node servidor/server.js testar-ia 2>/dev/null ) || true
 echo "Situação: $(curl -fs "http://127.0.0.1:$PORTA/api/saude")"; echo "Pronto: $DOMINIO -> 127.0.0.1:$PORTA"

@@ -7,6 +7,8 @@ const PROV = E.PAYMENT_PROVIDER || 'stripe', TESTE = /^(sk|rk)_test_/.test(E.STR
 let PMC = (TESTE ? E.STRIPE_PMC_TEST : E.STRIPE_PMC_LIVE || E.STRIPE_PAYMENT_METHOD_CONFIGURATION) || null;
 const ativo = PROV === 'stripe' ? !!(E.STRIPE_SECRET_KEY && E.STRIPE_PUBLISHABLE_KEY) : PROV === 'mercadopago' && !!E.MERCADOPAGO_ACCESS_TOKEN;
 
+const online = ativo && E.PAGAMENTO_ONLINE !== 'nao'; // desligado, não abre cobrança nova, mas ainda confere e reembolsa as antigas
+
 const plano = (o, p = '', q = new URLSearchParams()) => { for (const [k, v] of Object.entries(o)) { const n = p ? `${p}[${k}]` : k; if (v && typeof v === 'object') plano(v, n, q); else if (v !== undefined && v !== null) q.append(n, String(v)); } return q; };
 async function stripe(m, rota, corpo, chave) {
   const r = await fetch(STRIPE + '/v1/' + rota, { method: m, signal: AbortSignal.timeout(20000), headers: { authorization: 'Bearer ' + E.STRIPE_SECRET_KEY, 'stripe-version': VERSAO, ...(corpo ? { 'content-type': 'application/x-www-form-urlencoded' } : {}), ...(chave ? { 'idempotency-key': chave } : {}) }, body: corpo && plano(corpo) });
@@ -34,7 +36,7 @@ CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
   const encerra = async d => { if (d.provedor === 'stripe' && d.sessao) await stripe('POST', `checkout/sessions/${encodeURIComponent(d.sessao)}/expire`, {}).catch(() => { }); marca(d.id, 'expirado'); };
   const saida = d => ({ id: d.id, provedor: d.provedor, segredo: d.segredo, url: d.url, chave: d.provedor === 'stripe' ? E.STRIPE_PUBLISHABLE_KEY : null, teste: TESTE, valor: d.valor });
   async function abre(u, slot) {
-    if (!ativo) throw erro(503, 'unavailable', 'Pagamento online indisponível. Pague na barbearia.');
+    if (!online) throw erro(503, 'unavailable', 'Pagamento online indisponível. Pague na barbearia.');
     const s = ler('slots', slot); if (!s || !(u.admin || ler('pedidos', u.id)?.items?.[slot])) throw erro(404, 'invalid_argument', 'Reserva não encontrada'); if (['cancelado', 'faltou'].includes(s.status)) throw erro(409, 'invalid_argument', 'Esta reserva foi cancelada');
     const valor = Math.round(s.total * 100); if (!(valor >= 50)) throw erro(400, 'invalid_argument', 'Esta reserva não tem valor a pagar online');
     const jaPago = () => { if (db.prepare("SELECT 1 FROM pagamentos WHERE slot=? AND status='pago'").get(slot)) throw erro(409, 'invalid_argument', 'Esta reserva já está paga'); }; jaPago();
@@ -54,12 +56,12 @@ CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
     return saida(um(id));
   }
   function assinatura(bruto, cab) {
-    const k = [E.STRIPE_WEBHOOK_SECRET].filter(Boolean), p = String(cab || '').split(',').map(x => x.split('=')), t = p.find(x => x[0] === 't')?.[1]; if (!k.length || !t || Math.abs(Date.now() / 1000 - t) > 300) return false;
+    const k = [E.STRIPE_WEBHOOK_SECRET, E.STRIPE_WEBHOOK_SECRET_BARBAPP].filter(Boolean), p = String(cab || '').split(',').map(x => x.split('=')), t = p.find(x => x[0] === 't')?.[1]; if (!k.length || !t || Math.abs(Date.now() / 1000 - t) > 300) return false;
     return k.some(s => { const h = crypto.createHmac('sha256', s).update(t + '.').update(bruto).digest('hex'); return p.some(([n, v]) => n === 'v1' && v?.length === h.length && crypto.timingSafeEqual(Buffer.from(v), Buffer.from(h))); });
   }
   setInterval(async () => { if (!ativo) return; for (const d of db.prepare("SELECT * FROM pagamentos WHERE status='pendente' AND em>? AND provedor=? ORDER BY em DESC LIMIT 50").all(Date.now() - 2 * 864e5, PROV)) await confere(d).catch(() => { }); }, 6e5).unref();
   return {
-    ativo, provedor: PROV, teste: TESTE,
+    ativo, online, provedor: PROV, teste: TESTE,
     abrir: (u, slot) => { const a = (fila.get(slot) || Promise.resolve()).catch(() => { }).then(() => abre(u, slot)); fila.set(slot, a); a.finally(() => fila.get(slot) === a && fila.delete(slot)).catch(() => { }); return a; },
     situacao: async (u, id) => { let d = um(id); if (!d || !(u.admin || d.uid === u.id)) throw erro(404, 'invalid_argument', 'Pagamento não encontrado'); d = await confere(d).catch(e => (console.warn('[pagamento]', e.message), d)); return { id: d.id, slot: d.slot, status: d.status, valor: d.valor }; },
     lista: u => db.prepare(`SELECT id,slot,valor,status,pago_em em FROM pagamentos WHERE status IN('pago','reembolsado') ${u.admin ? '' : 'AND uid=?'} ORDER BY em DESC LIMIT 5000`).all(...(u.admin ? [] : [u.id])).map(({ id, ...data }) => ({ id, data })),
@@ -79,4 +81,13 @@ CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
       } return { ok: true };
     }
   };
+};
+
+// Cria o aviso (webhook) deste app na conta Stripe e grava o segredo em um arquivo. Não repete se já existir.
+module.exports.criarWebhook = async arquivo => {
+  if (PROV !== 'stripe' || !E.STRIPE_SECRET_KEY) return 'sem chave do Stripe; nada foi criado'; if (E.STRIPE_WEBHOOK_SECRET_BARBAPP) return 'já configurado';
+  const url = URL_PUB + '/api/pay/webhook/stripe'; if (!url.startsWith('https://')) return 'precisa de HTTPS; nada foi criado';
+  const l = await stripe('GET', 'webhook_endpoints?limit=100'); if ((l.data || []).some(w => w.url === url)) return 'já existe no Stripe, mas o segredo não está neste servidor. Apague esse webhook no Stripe e rode de novo';
+  const w = await stripe('POST', 'webhook_endpoints', { url, enabled_events: { 0: 'checkout.session.completed', 1: 'checkout.session.async_payment_succeeded' }, api_version: VERSAO, description: 'Barbapp', metadata: { app: 'barbapp' } });
+  require('node:fs').writeFileSync(arquivo, 'STRIPE_WEBHOOK_SECRET_BARBAPP=' + w.secret + '\n', { mode: 0o600 }); return 'criado';
 };
