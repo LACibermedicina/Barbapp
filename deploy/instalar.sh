@@ -6,8 +6,8 @@
 #   --pagamento ligar|desligar|manter   --webhook-stripe true (cria o aviso na conta Stripe)
 set -euo pipefail
 cd "$(dirname "$0")/.."; DIR=$(pwd)
-DOMINIO=barbapp.m3d.pro; EMAIL=; PEDIDA=; ENV_NOVO=; ADMIN=; IA_DE=; WEBHOOK=; PAGAMENTO=
-while [ $# -gt 0 ]; do case "$1" in --dominio) DOMINIO=$2;; --email) EMAIL=$2;; --porta) PEDIDA=$2;; --env) ENV_NOVO=$2;; --admin) ADMIN=$2;; --ia-de) IA_DE=$2;; --webhook-stripe) WEBHOOK=$2;; --pagamento) PAGAMENTO=$2;; *) echo "Opção desconhecida: $1"; exit 2;; esac; shift 2; done
+DOMINIO=barbapp.m3d.pro; EMAIL=; PEDIDA=; ENV_NOVO=; ADMIN=; IA_DE=; WEBHOOK=; PAGAMENTO=; TESTAR=
+while [ $# -gt 0 ]; do case "$1" in --dominio) DOMINIO=$2;; --email) EMAIL=$2;; --porta) PEDIDA=$2;; --env) ENV_NOVO=$2;; --admin) ADMIN=$2;; --ia-de) IA_DE=$2;; --webhook-stripe) WEBHOOK=$2;; --pagamento) PAGAMENTO=$2;; --testar-pagamento) TESTAR=$2;; *) echo "Opção desconhecida: $1"; exit 2;; esac; shift 2; done
 falha() { echo "ERRO: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || falha "rode com sudo"
 exec 9>/var/lock/barbapp.lock; flock -w 600 9 || falha "outra publicação está em andamento"
@@ -74,5 +74,6 @@ if [ ! -f "$CERT/fullchain.pem" ]; then
 fi
 [ -z "$ADMIN" ] || [ ! -s "$ADMIN" ] || runuser -u barbapp -- env DADOS=/var/lib/barbapp node/bin/node servidor/server.js primeiro-admin < "$ADMIN"
 if [ "$WEBHOOK" = true ]; then W=$(mktemp -d); chown barbapp "$W"; ( carrega; timeout 60 runuser -u barbapp -- node/bin/node servidor/server.js criar-webhook "$W/s" 2>/dev/null ) || true; if [ -s "$W/s" ]; then grava STRIPE_WEBHOOK_SECRET_BARBAPP "$(sed -n 's/^STRIPE_WEBHOOK_SECRET_BARBAPP=//p' "$W/s")"; systemctl restart barbapp; for i in $(seq 20); do curl -fs "http://127.0.0.1:$PORTA/api/saude" >/dev/null && break; sleep 1; done; fi; rm -rf "$W"; fi
+[ "$TESTAR" != true ] || ( carrega; timeout 60 runuser -u barbapp -- node/bin/node servidor/server.js testar-pagamento 2>/dev/null ) || true
 ( carrega; timeout 200 runuser -u barbapp -- node/bin/node servidor/server.js testar-ia 2>/dev/null ) || true
 echo "Situação: $(curl -fs "http://127.0.0.1:$PORTA/api/saude")"; echo "Pronto: $DOMINIO -> 127.0.0.1:$PORTA"

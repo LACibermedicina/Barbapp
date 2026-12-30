@@ -20,6 +20,8 @@ async function mp(m, rota, corpo, chave) {
 }
 const semPmc = e => e.param === 'payment_method_configuration' || /No such payment_method_configuration/i.test(e.message);
 
+const sessao = ({ id, valor, nome, meta }) => ({ ui_mode: 'form', mode: 'payment', line_items: { 0: { quantity: 1, price_data: { currency: 'brl', unit_amount: valor, product_data: { name: nome } } } }, billing_address_collection: 'auto', phone_number_collection: { enabled: false }, automatic_tax: { enabled: false }, submit_type: 'auto', integration_identifier: 'custom_embedded_web_0001', return_url: `${URL_PUB}/?pagamento=${id}#conta`, client_reference_id: id, metadata: meta, expires_at: Math.floor(Date.now() / 1000) + 23 * 3600 });
+
 module.exports = ({ db, ler, avisa, erro }) => {
   db.exec(`CREATE TABLE IF NOT EXISTS pagamentos(id TEXT PRIMARY KEY, slot TEXT NOT NULL, uid TEXT NOT NULL, valor INTEGER NOT NULL, provedor TEXT NOT NULL, sessao TEXT, segredo TEXT, url TEXT, status TEXT NOT NULL DEFAULT 'pendente', ref TEXT, em INTEGER, pago_em INTEGER);
 CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
@@ -45,7 +47,7 @@ CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
     const meta = { app: 'barbapp', orderId: id, slot };
     try {
       if (PROV === 'stripe') {
-        const p = { ui_mode: 'form', mode: 'payment', line_items: { 0: { quantity: 1, price_data: { currency: 'brl', unit_amount: valor, product_data: { name: nome } } } }, billing_address_collection: 'auto', phone_number_collection: { enabled: false }, automatic_tax: { enabled: false }, submit_type: 'auto', integration_identifier: 'custom_embedded_web_0001', return_url: `${URL_PUB}/?pagamento=${id}#conta`, client_reference_id: id, metadata: meta, expires_at: Math.floor(Date.now() / 1000) + 23 * 3600 };
+        const p = sessao({ id, valor, nome, meta });
         let r; try { r = await stripe('POST', 'checkout/sessions', PMC ? { ...p, payment_method_configuration: PMC } : p, id); } catch (e) { if (!PMC || !semPmc(e)) throw e; console.warn(`[pagamento] ${PMC} não existe nesta conta Stripe; usando os métodos padrão.`); PMC = null; r = await stripe('POST', 'checkout/sessions', p, id + '-2'); }
         db.prepare('UPDATE pagamentos SET sessao=?, segredo=? WHERE id=?').run(r.id, r.client_secret, id);
       } else {
@@ -90,4 +92,11 @@ module.exports.criarWebhook = async arquivo => {
   const l = await stripe('GET', 'webhook_endpoints?limit=100'); if ((l.data || []).some(w => w.url === url)) return 'já existe no Stripe, mas o segredo não está neste servidor. Apague esse webhook no Stripe e rode de novo';
   const w = await stripe('POST', 'webhook_endpoints', { url, enabled_events: { 0: 'checkout.session.completed', 1: 'checkout.session.async_payment_succeeded' }, api_version: VERSAO, description: 'Barbapp', metadata: { app: 'barbapp' } });
   require('node:fs').writeFileSync(arquivo, 'STRIPE_WEBHOOK_SECRET_BARBAPP=' + w.secret + '\n', { mode: 0o600 }); return 'criado';
+};
+
+// Abre uma sessão real com os parâmetros do app e a encerra em seguida: ninguém é cobrado.
+module.exports.testar = async () => {
+  if (PROV !== 'stripe' || !ativo) return ativo ? 'Mercado Pago configurado' : 'sem chaves'; const id = 'brb_teste_' + Date.now(), p = sessao({ id, valor: 100, nome: 'Teste do Barbapp', meta: { app: 'barbapp', teste: 'sim' } });
+  let r, x = ''; try { r = await stripe('POST', 'checkout/sessions', PMC ? { ...p, payment_method_configuration: PMC } : p, id); } catch (e) { if (!PMC || !semPmc(e)) throw e; x = '; configuração de métodos não existe na conta, usando a padrão'; r = await stripe('POST', 'checkout/sessions', p, id + '-2'); }
+  await stripe('POST', `checkout/sessions/${encodeURIComponent(r.id)}/expire`, {}); return `Stripe aceitou a sessão${TESTE ? ' (modo de teste)' : ' (modo real)'}, métodos: ${(r.payment_method_types || []).join(', ') || 'definidos pela conta'}${x}`;
 };

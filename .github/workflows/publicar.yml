@@ -15,6 +15,7 @@ on:
     inputs:
       pagamento: { type: string, default: manter }
       webhook_stripe: { type: boolean, default: false }
+      testar_pagamento: { type: boolean, default: false }
     secrets:
       VPS_SSH_KEY: { required: true }
       ADMIN_EMAIL: { required: false }
@@ -81,14 +82,15 @@ jobs:
           ADMIN_SENHA: ${{ secrets.ADMIN_SENHA }}
           BARBAPP_ENV: ${{ secrets.BARBAPP_ENV }}
           PAGAMENTO: ${{ inputs.pagamento || 'manter' }}
+          TESTAR: ${{ inputs.testar_pagamento || false }}
           WEBHOOK: ${{ inputs.webhook_stripe || false }}
         run: |
           set -o pipefail
           D=$($SSH 'umask 077; mktemp -d'); trap '$SSH "rm -rf $D"' EXIT
           printf '%s\n' "$BARBAPP_ENV" | $SSH "umask 077; cat > $D/env"
           if [ -n "$ADMIN_EMAIL" ] && [ -n "$ADMIN_SENHA" ]; then printf '%s\n%s\n' "$ADMIN_EMAIL" "$ADMIN_SENHA" | $SSH "umask 077; cat > $D/admin"; else echo "::warning::Sem ADMIN_EMAIL e ADMIN_SENHA: o site publica, mas ainda sem administrador."; fi
-          $SSH "$SUDO bash /opt/barbapp/deploy/instalar.sh --dominio '$DOMINIO' ${EMAIL_CERT:+--email '$EMAIL_CERT'} --env $D/env --admin $D/admin --ia-de /opt/appet/server/.env --pagamento '$PAGAMENTO' --webhook-stripe '$WEBHOOK'" | tee saida.txt
-          { echo '### Resultado no servidor'; echo '```'; grep -E '^(Porta interna|HTTPS|AVISO|Webhook|Administrador|IA:|Situação|Pronto)' saida.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          $SSH "$SUDO bash /opt/barbapp/deploy/instalar.sh --dominio '$DOMINIO' ${EMAIL_CERT:+--email '$EMAIL_CERT'} --env $D/env --admin $D/admin --ia-de /opt/appet/server/.env --pagamento '$PAGAMENTO' --webhook-stripe '$WEBHOOK' --testar-pagamento '$TESTAR'" | tee saida.txt
+          { echo '### Resultado no servidor'; echo '```'; grep -E '^(Porta interna|HTTPS|AVISO|Webhook|Pagamento|Administrador|IA:|Situação|Pronto)' saida.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Conferir de fora
         if: steps.chave.outputs.ok
         run: |
