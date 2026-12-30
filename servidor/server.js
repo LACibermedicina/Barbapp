@@ -91,7 +91,7 @@ async function api(req, res, rota) {
   const u = sessao(req);
   if (!G && (req.method !== 'POST' || req.headers['x-barbapp'] !== '1')) nega();
   if (G) {
-    if (rota === 'saude') return { ok: true, pagamento: PAG.online ? PAG.provedor + (PAG.teste ? ' (teste)' : '') : null, ia: IA.provedores() }; if (rota === 'eu') return u ? { id: u.id, nome: u.nome, nivel: u.admin ? 'admin' : 'usuario', bloqueado: u.bloqueado, ia: temIA && !u.bloqueado, online: PAG.online } : { online: PAG.online };
+    if (rota === 'saude') return { ok: true, pagamento: PAG.online ? PAG.provedor + (PAG.teste ? ' (teste)' : '') : null, ia: IA.provedores() }; if (rota === 'eu') return u ? { id: u.id, nome: u.nome, nivel: u.admin ? 'admin' : 'usuario', bloqueado: u.bloqueado, ia: temIA && !u.bloqueado, online: PAG.online, metodos: PAG.metodos() } : { online: PAG.online, metodos: PAG.metodos() };
     if (rota === 'eventos') { if (ouvintes.size > 2000) throw erro(503, 'unavailable'); res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); res.write(': ok\n\n'); const o = { u, res }; ouvintes.add(o); res.on('close', () => ouvintes.delete(o)); res.on('error', () => ouvintes.delete(o)); return null; }
     if (rota === 'col/pagos') return { docs: u ? PAG.lista(u) : [] }; if (r === 'pagamento' && a && !b) { if (!u) nega(); limite('pgs' + u.id, 60, 6e4); return PAG.situacao(u, a); }
     if (r === 'col' && a && !b) { if (!podeLer(u, a)) return { docs: [] }; return { docs: Q.col.all(a).map(d => { const data = JSON.parse(d.data); if (a === 'papeis' && !u?.admin) delete data.nome; return { id: d.id, data }; }) }; }

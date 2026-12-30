@@ -68,6 +68,8 @@ Com as chaves comuns, o dinheiro cai na **mesma conta Stripe do APPET**. Cada pa
 
 Para Mercado Pago: `PAYMENT_PROVIDER=mercadopago` e `MERCADOPAGO_ACCESS_TOKEN`.
 
+A tela só anuncia os métodos que o Stripe ofereceu na última cobrança. Para ter Pix, ative-o no Stripe em Configurações, Métodos de pagamento. A opção **Testar o Stripe** da rotina mostra quais estão ativos, sem cobrar.
+
 ## Acessibilidade
 
 Os balões e ícones ficam em `publico/ajuda.js`. Para descrever um botão novo, acrescente uma linha na lista `T` ou use `data-dica="texto"`.

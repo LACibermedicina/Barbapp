@@ -24,7 +24,11 @@ const sessao = ({ id, valor, nome, meta }) => ({ ui_mode: 'form', mode: 'payment
 
 module.exports = ({ db, ler, avisa, erro }) => {
   db.exec(`CREATE TABLE IF NOT EXISTS pagamentos(id TEXT PRIMARY KEY, slot TEXT NOT NULL, uid TEXT NOT NULL, valor INTEGER NOT NULL, provedor TEXT NOT NULL, sessao TEXT, segredo TEXT, url TEXT, status TEXT NOT NULL DEFAULT 'pendente', ref TEXT, em INTEGER, pago_em INTEGER);
-CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
+CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);
+CREATE TABLE IF NOT EXISTS estado(k TEXT PRIMARY KEY, v TEXT);`);
+  // métodos que o Stripe ofereceu na última sessão; a tela só promete o que existe na conta
+  let mets = []; try { mets = JSON.parse(db.prepare("SELECT v FROM estado WHERE k='metodos'").get()?.v || '[]'); } catch { }
+  const aprende = l => { if (Array.isArray(l) && l.length && l.join() !== mets.join()) { mets = l; db.prepare("INSERT INTO estado VALUES('metodos',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(l)); } };
   const um = id => db.prepare('SELECT * FROM pagamentos WHERE id=?').get(id), marca = (id, s) => db.prepare("UPDATE pagamentos SET status=? WHERE id=? AND status='pendente'").run(s, id), fila = new Map();
   const quita = (id, ref) => { const r = db.prepare("UPDATE pagamentos SET status='pago', ref=?, pago_em=? WHERE id=? AND status IN('pendente','expirado')").run(ref || null, Date.now(), id); if (r.changes) avisa('pagos', id); };
   const mpOk = (p, d) => p.status === 'approved' && p.external_reference === d.id && Math.round(p.transaction_amount * 100) >= d.valor;
@@ -49,7 +53,7 @@ CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
       if (PROV === 'stripe') {
         const p = sessao({ id, valor, nome, meta });
         let r; try { r = await stripe('POST', 'checkout/sessions', PMC ? { ...p, payment_method_configuration: PMC } : p, id); } catch (e) { if (!PMC || !semPmc(e)) throw e; console.warn(`[pagamento] ${PMC} não existe nesta conta Stripe; usando os métodos padrão.`); PMC = null; r = await stripe('POST', 'checkout/sessions', p, id + '-2'); }
-        db.prepare('UPDATE pagamentos SET sessao=?, segredo=? WHERE id=?').run(r.id, r.client_secret, id);
+        aprende(r.payment_method_types); db.prepare('UPDATE pagamentos SET sessao=?, segredo=? WHERE id=?').run(r.id, r.client_secret, id);
       } else {
         const v = `${URL_PUB}/?pagamento=${id}#conta`, r = await mp('POST', '/checkout/preferences', { items: [{ title: nome, quantity: 1, unit_price: valor / 100, currency_id: 'BRL' }], external_reference: id, metadata: meta, back_urls: { success: v, failure: v, pending: v }, auto_return: 'approved', notification_url: `${URL_PUB}/api/pay/webhook/mercadopago` }, id);
         db.prepare('UPDATE pagamentos SET sessao=?, url=? WHERE id=?').run(r.id, r.init_point, id);
@@ -63,7 +67,7 @@ CREATE INDEX IF NOT EXISTS pag_slot ON pagamentos(slot);`);
   }
   setInterval(async () => { if (!ativo) return; for (const d of db.prepare("SELECT * FROM pagamentos WHERE status='pendente' AND em>? AND provedor=? ORDER BY em DESC LIMIT 50").all(Date.now() - 2 * 864e5, PROV)) await confere(d).catch(() => { }); }, 6e5).unref();
   return {
-    ativo, online, provedor: PROV, teste: TESTE,
+    ativo, online, metodos: () => PROV === 'mercadopago' ? ['card', 'pix'] : mets, provedor: PROV, teste: TESTE,
     abrir: (u, slot) => { const a = (fila.get(slot) || Promise.resolve()).catch(() => { }).then(() => abre(u, slot)); fila.set(slot, a); a.finally(() => fila.get(slot) === a && fila.delete(slot)).catch(() => { }); return a; },
     situacao: async (u, id) => { let d = um(id); if (!d || !(u.admin || d.uid === u.id)) throw erro(404, 'invalid_argument', 'Pagamento não encontrado'); d = await confere(d).catch(e => (console.warn('[pagamento]', e.message), d)); return { id: d.id, slot: d.slot, status: d.status, valor: d.valor }; },
     lista: u => db.prepare(`SELECT id,slot,valor,status,pago_em em FROM pagamentos WHERE status IN('pago','reembolsado') ${u.admin ? '' : 'AND uid=?'} ORDER BY em DESC LIMIT 5000`).all(...(u.admin ? [] : [u.id])).map(({ id, ...data }) => ({ id, data })),

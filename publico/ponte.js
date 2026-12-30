@@ -15,7 +15,7 @@
     downloads: async () => ({ save: async ({ filename, data }) => { const a = document.createElement('a'); a.href = URL.createObjectURL(data); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); } }),
     sample: async () => { const u = await eu; return u.ia ? { json: async (texto, o = {}) => (await api('POST', 'ia', { texto, imagens: await Promise.all([].concat(o.images || []).map(b64)) })).valor } : null; }
   };
-  eu.then(u => window.BARBAPP.online = !!u.online);
+  eu.then(u => { window.BARBAPP.online = !!u.online; window.BARBAPP.metodos = u.metodos || []; });
   window.claude = { use: n => ns[n]?.() ?? Promise.resolve(null) };
   window.BARBAPP = {
     online: false, abrirPagamento: slot => api('POST', 'pagar', { slot }), situacao: id => api('GET', 'pagamento/' + id), reembolsar: id => api('POST', 'reembolso', { id }),
