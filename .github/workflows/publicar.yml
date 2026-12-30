@@ -59,15 +59,18 @@ jobs:
           [ "$IP" = "$SERVIDOR" ] || { echo "::error::$DOMINIO aponta para ${IP:-lugar nenhum}, mas o servidor configurado é $SERVIDOR. Nada foi publicado."; exit 1; }
           mkdir -p ~/.ssh; chmod 700 ~/.ssh
           printf '%s\n' "$KEY" | tr -d '\r' > ~/.ssh/vps; chmod 600 ~/.ssh/vps
-          for i in 1 2 3 4 5; do ssh-keyscan -T 15 -p "$PORTA_SSH" "$SERVIDOR" >> ~/.ssh/known_hosts 2>/dev/null && [ -s ~/.ssh/known_hosts ] && break; sleep 10; done
+          for i in 1 2 3 4 5; do ssh-keyscan -t ed25519 -T 15 -p "$PORTA_SSH" "$SERVIDOR" >> ~/.ssh/known_hosts 2>/dev/null && [ -s ~/.ssh/known_hosts ] && break; sleep 20; done
           [ -s ~/.ssh/known_hosts ] || { echo "::error::O servidor não respondeu por SSH."; exit 1; }
-          echo "SSH=ssh -i $HOME/.ssh/vps -p $PORTA_SSH -o ServerAliveInterval=30 $USUARIO@$SERVIDOR" >> "$GITHUB_ENV"
+          echo "SSH=ssh -i $HOME/.ssh/vps -p $PORTA_SSH -o ServerAliveInterval=30 -o ConnectTimeout=20 -o ControlMaster=auto -o ControlPath=$HOME/.ssh/c -o ControlPersist=600 $USUARIO@$SERVIDOR" >> "$GITHUB_ENV"
           echo ok=1 >> "$GITHUB_OUTPUT"
           echo "SUDO=$([ "$USUARIO" = root ] || echo 'sudo -n')" >> "$GITHUB_ENV"
       - name: Copiar o app
         if: steps.chave.outputs.ok
         run: |
-          tar czf - publico servidor deploy | $SSH "$SUDO mkdir -p /opt/barbapp && cd /opt/barbapp && $SUDO rm -rf publico servidor deploy && $SUDO tar xzf - --no-same-owner"
+          # uma conexão só para tudo: o servidor recusa muitas seguidas
+          for i in 1 2 3 4 5 6; do $SSH true && break; [ "$i" = 6 ] && { echo "::error::O servidor recusou a conexão SSH. Nada foi alterado."; exit 1; }; sleep 35; done
+          # troca os arquivos só depois da cópia completa
+          tar czf - publico servidor deploy | $SSH "set -e; $SUDO mkdir -p /opt/barbapp; cd /opt/barbapp; $SUDO rm -rf .novo; $SUDO mkdir .novo; $SUDO tar xzf - --no-same-owner -C .novo; [ -s .novo/servidor/server.js ] && [ -s .novo/deploy/instalar.sh ]; $SUDO rm -rf publico servidor deploy; $SUDO mv .novo/publico .novo/servidor .novo/deploy .; $SUDO rmdir .novo"
       - name: Instalar, proxy reverso e HTTPS
         if: steps.chave.outputs.ok
         env:
